@@ -38,6 +38,7 @@ try:
     from scenario.customer_service.agent import run_customer_service_turn
     from scenario.customer_service.config import CASSETTE_PATH, DEMO_USER_MESSAGE, MODEL
     from scenario.customer_service.llm import ReplayLlmClient
+    from scenario.runtime import CustomerServiceRun
 except ImportError as e:  # 依赖未装进当前解释器（如 anaconda base）：给出明确指引
     venv_python = (
         r".venv\Scripts\python.exe" if os.name == "nt" else ".venv/bin/python"
@@ -113,6 +114,7 @@ class DemoDeps:
         self.hub = EventHub()
         self.sdk = ObservabilitySdk(self.storage, self.engine, self.hub)
         self.llm = ReplayLlmClient(CASSETTE_PATH, model=MODEL)
+        self.customer_run: CustomerServiceRun | None = None
         self.port = port
 
     @property
@@ -127,7 +129,7 @@ class DemoDeps:
 
 
 def run_demo_turn(deps: DemoDeps) -> str:
-    """跑三拍全程（allow → 观察期 → block → 终止报告），返回 trace_id（可导入，供测试/复用）。"""
+    """兼容旧的整轮入口；正式交互使用 ``advance_demo_turn`` 分拍推进。"""
     run_start = time.time_ns()
     result = run_customer_service_turn(deps.sdk, deps.llm, DEMO_USER_MESSAGE)
     print()
@@ -137,6 +139,21 @@ def run_demo_turn(deps: DemoDeps) -> str:
     print()
     print_run_audits(deps.base_url, run_start)
     return result.trace_id
+
+
+def advance_demo_turn(deps: DemoDeps):
+    """消费一个 Enter 阶段，保持同一客服 trace 和 scripted LLM 状态。"""
+    if deps.customer_run is None:
+        deps.customer_run = CustomerServiceRun(deps.sdk, deps.llm, DEMO_USER_MESSAGE)
+    result = deps.customer_run.advance()
+    if result.answer is not None:
+        print()
+        print_trace_tree(deps.base_url, result.trace_id)
+        print()
+        print(result.answer)
+        print()
+        print_run_audits(deps.base_url, time.time_ns())
+    return result
 
 
 def _start_server(deps: DemoDeps) -> uvicorn.Server:
@@ -166,27 +183,25 @@ def main() -> None:
         )
     _start_server(deps)
     print("=" * 64)
-    print("skill-observability M1 demo（客服场景 · 三拍全程：allow → 观察期 → 拦截）")
+    print("skill-observability M3 demo（客服场景 · Enter 分拍：订单 → 观察期 → 拦截）")
     print(f"  查询 API / SSE：{deps.base_url}  （实时流：curl -N {deps.base_url}/api/events）")
     dashboard_url = (
         f"{deps.base_url}/" if dashboard_state() == "ready" else "（dashboard/dist 缺失，根路径为构建指引页）"
     )
     print(f"  看板页面：{dashboard_url}")
-    print("  生命周期：起服务 → 自动跑一遍 → 回车重跑（同进程，新 trace）/ Ctrl+C 退出")
+    print("  生命周期：起服务 → 每次回车推进一拍（同一 trace）/ Ctrl+C 退出")
     print("=" * 64)
 
-    first = True
     while True:
-        if first:
-            first = False
-        else:
-            try:
-                input("\n—— 回车重跑全程（同进程内：新 trace、DB 累积、SSE 续推）——")
-            except (EOFError, KeyboardInterrupt):
-                print("\n退出。")
-                return
-        run_demo_turn(deps)
-        # 跑完不退出：提示语在下一轮循环的 input 里
+        try:
+            input("\n—— 回车推进下一拍（同一 trace；Ctrl+C 退出）——")
+        except (EOFError, KeyboardInterrupt):
+            print("\n退出。")
+            return
+        result = advance_demo_turn(deps)
+        if result.done:
+            print("\n本次客服任务已结束。")
+            return
 
 
 if __name__ == "__main__":

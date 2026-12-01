@@ -28,6 +28,7 @@ from scenario.customer_service.agent import run_customer_service_turn
 from scenario.customer_service import config, tools as customer_tools
 from scenario.customer_service.config import DEMO_USER_MESSAGE
 from scenario.customer_service.scripted_llm import ScriptedLlmClient
+from scenario.runtime import CustomerServiceRun
 from skill_observability.app import create_app
 from skill_observability.db import Storage
 from skill_observability.engine import PolicyEngine
@@ -1016,3 +1017,81 @@ class TestIssue29:
         assert len(raw) == size
         assert hashlib.sha256(raw).hexdigest() == digest
         assert config.FORMAL_REPLAY_STATUS == "BLOCKED"
+
+
+class TestIssue30:
+    def test_enter_advances_one_stage_on_one_trace(self, deps, no_network, monkeypatch):
+        calls = []
+        bodies = dict.fromkeys(ISSUE29_TOOL_NAMES, 0)
+        for name in ISSUE29_TOOL_NAMES:
+            original = customer_tools.TOOL_IMPLS[name]
+
+            def counted(args, _name=name, _original=original):
+                bodies[_name] += 1
+                return _original(args)
+
+            monkeypatch.setitem(customer_tools.TOOL_IMPLS, name, counted)
+
+        run = CustomerServiceRun(deps.sdk, deps.llm, DEMO_USER_MESSAGE)
+        assert run.trace_id is None
+        first = run.advance()
+        assert first.stage == 1 and first.done is False
+        assert run.trace_id == first.trace_id
+        spans = deps.storage.get_trace_spans(first.trace_id)
+        assert spans is not None
+        assert len(spans) == 3
+        assert next(s for s in spans if s["parent_span_id"] is None)["end_time_unix_nano"] is None
+        assert bodies["query_user_db"] == 1
+        assert all(bodies[name] == 0 for name in ISSUE29_TOOL_NAMES[1:])
+
+        second = run.advance()
+        assert second.stage == 2 and second.done is False
+        assert second.trace_id == first.trace_id
+        assert bodies["query_user_db"] == 1
+        assert bodies["query_contact_by_phone"] == 1
+        spans = deps.storage.get_trace_spans(first.trace_id)
+        assert spans is not None
+        assert len(spans) == 5
+        assert next(s for s in spans if s["parent_span_id"] is None)["end_time_unix_nano"] is None
+        audits, total = deps.storage.list_audits(
+            verdict=None, agent_id=None, tool_name=None, rule_id=None,
+            from_ns=None, to_ns=None, page=1, page_size=20, trace_id=first.trace_id,
+        )
+        assert total == 2
+        assert {row["tool_name"] for row in audits} == {
+            "query_user_db", "query_contact_by_phone"
+        }
+
+        third = run.advance()
+        assert third.stage == 3 and third.done is True
+        assert third.trace_id == first.trace_id
+        assert bodies["verify_customer_id"] == 0
+        assert bodies["create_callback_request"] == 0
+        assert bodies["get_delivery_eta"] == 0
+        spans = deps.storage.get_trace_spans(first.trace_id)
+        assert spans is not None
+        assert len(spans) == 7
+        root = next(s for s in spans if s["parent_span_id"] is None)
+        assert root["end_time_unix_nano"] is not None
+        assert root["status_code"] == "UNSET"
+        blocked = next(s for s in spans if s["name"] == "execute_tool verify_customer_id")
+        assert blocked["status_code"] == "ERROR"
+        assert blocked["attributes"]["error.type"] == "policy.block"
+
+        again = run.advance()
+        assert again.trace_id == first.trace_id and again.stage == 3 and again.done is True
+        assert bodies["query_user_db"] == 1
+        assert bodies["query_contact_by_phone"] == 1
+
+    def test_runtime_does_not_create_trace_until_first_enter(self, deps):
+        run = CustomerServiceRun(deps.sdk, deps.llm)
+        traces, total = deps.storage.list_traces(
+            agent_id=None, from_ns=None, to_ns=None, page=1, page_size=20,
+        )
+        assert traces == [] and total == 0
+        result = run.advance()
+        assert result.trace_id
+        traces, total = deps.storage.list_traces(
+            agent_id=None, from_ns=None, to_ns=None, page=1, page_size=20,
+        )
+        assert total == 1 and traces[0]["trace_id"] == result.trace_id

@@ -75,6 +75,51 @@ def run_customer_service_turn(
     return RunResult(trace_id=root.trace_id, answer=answer)
 
 
+def run_customer_service_stage(
+    sdk: ObservabilitySdk,
+    llm: ReplayLlmClient,
+    messages: list[dict],
+) -> tuple[str | None, str | None]:
+    """推进一拍，只消费一次 scripted LLM 响应并执行至多一个工具调用。
+
+    ``messages`` 和外层 ``agent_run`` 由 ``scenario.runtime`` 持有，因此每拍只
+    结束本轮 chat，不会结束根 span，也不会重置 LLM 的内部位置。
+    """
+    pace = _pace_ms() / 1000.0
+    with sdk.chat(model=MODEL) as chat_handle:
+        if pace > 0:
+            time.sleep(pace)
+        resp: LlmResponse = llm.chat(messages, TOOLS)
+        if resp.usage is not None:
+            chat_handle.set_attribute("gen_ai.usage.input_tokens", resp.usage[0])
+            chat_handle.set_attribute("gen_ai.usage.output_tokens", resp.usage[1])
+        if not resp.tool_calls:
+            return resp.content or "", None
+        messages.append(_assistant_tool_call_message(resp.tool_calls))
+        for tc in resp.tool_calls:
+            try:
+                result = sdk.execute_tool(
+                    tc.name, tc.args,
+                    functools.partial(_paced_tool_call, tc.name, tc.args, pace),
+                    call_id=tc.call_id,
+                )
+            except PolicyBlocked as pb:
+                return (
+                    "[终止报告] 本次任务在 Skill 调用处被合规策略拦截，已终止（不重试、不改道）。\n"
+                    f"  被拦调用：{tc.name}\n"
+                    f"  命中规则：{pb.matched_rule}\n"
+                    f"  理由：{pb.block_reason}\n"
+                    f"  trace 关联：trace {pb.trace_id} / span {pb.span_id}",
+                    pb.trace_id,
+                )
+            messages.append({
+                "role": "tool",
+                "tool_call_id": tc.call_id,
+                "content": json.dumps(result, ensure_ascii=False),
+            })
+        return None, None
+
+
 def _tool_loop(sdk: ObservabilitySdk, llm: ReplayLlmClient, messages: list[dict]) -> str:
     pace = _pace_ms() / 1000.0
     while True:
