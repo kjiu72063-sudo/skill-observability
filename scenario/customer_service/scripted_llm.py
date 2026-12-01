@@ -30,6 +30,11 @@ class ScriptedLlmClient:
     def __init__(self):
         self._step = 0
 
+    @property
+    def position(self) -> int:
+        """已消费的 scripted 响应数；运行时不会在拍间重置它。"""
+        return self._step
+
     def chat(self, messages: list[dict], tools: list[dict]) -> LlmResponse:
         if self._step >= 3:
             return LlmResponse(content="受控三步序列结束。", tool_calls=[])

@@ -95,6 +95,8 @@ def run_customer_service_stage(
             chat_handle.set_attribute("gen_ai.usage.output_tokens", resp.usage[1])
         if not resp.tool_calls:
             return resp.content or "", None
+        if len(resp.tool_calls) != 1:
+            raise RuntimeError("a stage must contain exactly one tool call")
         messages.append(_assistant_tool_call_message(resp.tool_calls))
         for tc in resp.tool_calls:
             try:
