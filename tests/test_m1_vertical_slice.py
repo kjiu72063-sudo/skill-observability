@@ -1034,9 +1034,10 @@ class TestIssue30:
 
         run = CustomerServiceRun(deps.sdk, deps.llm, DEMO_USER_MESSAGE)
         assert run.trace_id is None
-        first = run.advance()
+        first = run.advance(signal={"kind": "enter", "ordinal": 1})
         assert first.stage == 1 and first.done is False
         assert run.trace_id == first.trace_id
+        assert deps.llm.position == 1
         spans = deps.storage.get_trace_spans(first.trace_id)
         assert spans is not None
         assert len(spans) == 3
@@ -1044,9 +1045,10 @@ class TestIssue30:
         assert bodies["query_user_db"] == 1
         assert all(bodies[name] == 0 for name in ISSUE29_TOOL_NAMES[1:])
 
-        second = run.advance()
+        second = run.on_enter(signal={"kind": "enter", "ordinal": 2})
         assert second.stage == 2 and second.done is False
         assert second.trace_id == first.trace_id
+        assert deps.llm.position == 2
         assert bodies["query_user_db"] == 1
         assert bodies["query_contact_by_phone"] == 1
         spans = deps.storage.get_trace_spans(first.trace_id)
