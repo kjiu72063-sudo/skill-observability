@@ -37,7 +37,7 @@ try:
     from skill_observability.sse import EventHub
     from scenario.customer_service.agent import run_customer_service_turn
     from scenario.customer_service.config import CASSETTE_PATH, DEMO_USER_MESSAGE, MODEL
-    from scenario.customer_service.llm import ReplayLlmClient
+    from scenario.llm import UnifiedLlmClient
     from scenario.runtime import CustomerServiceRun
 except ImportError as e:  # 依赖未装进当前解释器（如 anaconda base）：给出明确指引
     venv_python = (
@@ -113,7 +113,15 @@ class DemoDeps:
         self.engine.reload(self.storage.load_rule_rows(), self.storage.get_rules_version())
         self.hub = EventHub()
         self.sdk = ObservabilitySdk(self.storage, self.engine, self.hub)
-        self.llm = ReplayLlmClient(CASSETTE_PATH, model=MODEL)
+        self.llm = UnifiedLlmClient(
+            mode=os.environ.get("LLM_MODE", "live"),
+            model=MODEL,
+            cassette_path=CASSETTE_PATH,
+            fixture_values={
+                "phone": "13812345678",
+                "id_card": "110101199003071234",
+            },
+        )
         self.customer_run: CustomerServiceRun | None = None
         self.port = port
 

@@ -27,11 +27,12 @@ import json
 import os
 import time
 from dataclasses import dataclass
+from typing import Any
 
 from skill_observability.sdk import ObservabilitySdk, PolicyBlocked
 
 from scenario.customer_service.config import AGENT_ID, MODEL, SYSTEM_PROMPT, TOOLS
-from scenario.customer_service.llm import LlmResponse, ReplayLlmClient, ToolCall
+from scenario.llm import LlmResponse, ToolCall
 from scenario.customer_service.tools import TOOL_IMPLS
 
 
@@ -63,7 +64,7 @@ class RunResult:
 
 
 def run_customer_service_turn(
-    sdk: ObservabilitySdk, llm: ReplayLlmClient, user_message: str
+    sdk: ObservabilitySdk, llm: Any, user_message: str
 ) -> RunResult:
     """跑一轮客服任务：agent_run 根 span → 多轮 chat/execute_tool → 最终答复。"""
     messages: list[dict] = [
@@ -77,7 +78,7 @@ def run_customer_service_turn(
 
 def run_customer_service_stage(
     sdk: ObservabilitySdk,
-    llm: ReplayLlmClient,
+    llm: Any,
     messages: list[dict],
 ) -> tuple[str | None, str | None]:
     """推进一拍，只消费一次 scripted LLM 响应并执行至多一个工具调用。
@@ -122,7 +123,7 @@ def run_customer_service_stage(
         return None, None
 
 
-def _tool_loop(sdk: ObservabilitySdk, llm: ReplayLlmClient, messages: list[dict]) -> str:
+def _tool_loop(sdk: ObservabilitySdk, llm: Any, messages: list[dict]) -> str:
     pace = _pace_ms() / 1000.0
     while True:
         # chat 包住整轮：本轮 LLM 调用与其派生的工具调用都落在该 chat span 内
